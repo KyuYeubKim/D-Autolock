@@ -552,4 +552,41 @@ public class ProximityServiceTest {
     lifecycle.destroy();
     assertFalse(c.monitoring);
   }
+
+  @Test
+  public void awayFromTheCarTheScanStatusIsLoggedEveryFiveMinutesOnly() throws Exception {
+    // Real log 12-23: a night away filled 96% of the log with "no signal" lines every 15 s.
+    Rig r = new Rig(e -> {});
+    r.idle(300);
+    int before = scanStatusLines(r.c);
+    r.idle(1200);
+    int away = scanStatusLines(r.c) - before;
+    assertTrue("away lines in 20 minutes: " + away, away >= 3 && away <= 6);
+    // The car is heard again: logged at once, and every 15 s from then on.
+    before = scanStatusLines(r.c);
+    r.standNear(2);
+    assertTrue(scanStatusLines(r.c) > before);
+    before = scanStatusLines(r.c);
+    r.standNear(60);
+    assertTrue(scanStatusLines(r.c) - before >= 3);
+    r.lifecycle.destroy();
+  }
+
+  @Test
+  public void theLogStaysDetailedWhileEitherSignalOrTheCarAudioIsThere() {
+    long day = 86400000;
+    assertEquals(300000, ProximityService.diagnosticIntervalMs(day, -1, day, false));
+    assertEquals(300000, ProximityService.diagnosticIntervalMs(-1, day, day, false));
+    assertEquals(15000, ProximityService.diagnosticIntervalMs(299999, -1, day, false));
+    assertEquals(15000, ProximityService.diagnosticIntervalMs(day, 1000, day, false));
+    assertEquals(15000, ProximityService.diagnosticIntervalMs(day, day, day, true));
+    assertEquals(15000, ProximityService.diagnosticIntervalMs(-1, -1, 60000, false));
+  }
+
+  private static int scanStatusLines(Controller c) throws Exception {
+    java.util.concurrent.CompletableFuture<String> log =
+        new java.util.concurrent.CompletableFuture<>();
+    c.diagnostics.snapshot(log::complete);
+    return log.get(10, java.util.concurrent.TimeUnit.SECONDS).split("SCAN_STATUS", -1).length - 1;
+  }
 }

@@ -137,6 +137,22 @@ public final class ProximityService extends Service {
           handler.postDelayed(restartScan, 30000);
         }
       };
+  static final long DIAGNOSTIC_MS = 15000, DIAGNOSTIC_AWAY_MS = 300000, DIAGNOSTIC_AWAY_AFTER_MS = 300000;
+
+  /**
+   * How often an unchanged SCAN_STATUS is logged. Real log 12-23: 11 hours away from the car wrote
+   * "no signal" every 15 s, 96% of the bounded log, and pushed out the drives of the day before.
+   * Ages are -1 when that signal was never heard; a state change is logged at once either way.
+   */
+  static long diagnosticIntervalMs(
+      long carAge, long beaconAge, long sinceStart, boolean carAudioConnected) {
+    long car = carAge < 0 ? sinceStart : carAge;
+    long beacon = beaconAge < 0 ? sinceStart : beaconAge;
+    return !carAudioConnected && Math.min(car, beacon) >= DIAGNOSTIC_AWAY_AFTER_MS
+        ? DIAGNOSTIC_AWAY_MS
+        : DIAGNOSTIC_MS;
+  }
+
   private final Runnable heartbeat =
       new Runnable() {
         public void run() {
@@ -249,10 +265,17 @@ public final class ProximityService extends Service {
             else if (controller.busy()) controller.autoDetail += "\n다른 요청 완료 대기 · 감지 조건 유지";
           }
           // One line per second filled ~90% of the bounded log. Record state changes and a
-          // 15-second heartbeat instead (decisions are logged separately as PROXIMITY_READY etc.).
+          // 15-second heartbeat instead (decisions are logged separately as PROXIMITY_READY etc.),
+          // and only every 5 minutes while the phone is away from the car.
           String diagnosticReason = engine.zone(now) + "|" + engine.reason(now) + "|" + controller.busy();
           if (now - lastDiagnostic >= 1000
-              && (!diagnosticReason.equals(lastDiagnosticReason) || now - lastDiagnostic >= 15000)) {
+              && (!diagnosticReason.equals(lastDiagnosticReason)
+                  || now - lastDiagnostic
+                      >= diagnosticIntervalMs(
+                          engine.age(now),
+                          beaconEngine == null ? -1 : beaconEngine.age(now),
+                          now - started,
+                          controller.carAudio.connected()))) {
             lastDiagnosticReason = diagnosticReason;
             controller.diagnostics.record(
                 "SCAN_STATUS",

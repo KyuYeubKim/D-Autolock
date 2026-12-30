@@ -18,12 +18,14 @@ public final class ProximityEngine {
   private final int near, far;
   private final long nearDwellMs, farDwellMs, lossLockMs;
   private double smoothed = Double.NaN;
-  private int raw, samples, freshSamples;
+  private int raw, samples, freshSamples, strongRun;
   private long lastSample = -1, since = -1, lastDispatch = -COOLDOWN_MS, received;
   private Zone candidate = Zone.UNKNOWN, stable = Zone.UNKNOWN, handled = Zone.UNKNOWN;
   private boolean seenNear;
   /** A stable zone was established at least once; survives the reset after a reception gap. */
   private boolean everStable;
+  /** The same, by this engine itself (not carried over): two strong readings may be all it got. */
+  private boolean settledHere;
   private Action lastAction = Action.NONE;
   /**
    * When a FAR departure was confirmed. It stays valid if the signal is then lost (a phone walking
@@ -47,6 +49,17 @@ public final class ProximityEngine {
    * first, cloud fallback after): the BLE attempt takes ≤ ~9.5 s plus one state read.
    */
   public static final long CLAIM_HOLD_MS = 30000;
+
+  /**
+   * Right at the car: this many readings in a row at least STRONG_MARGIN_DB above the near threshold
+   * (and never weaker than STRONG_MIN_DB) settle NEAR without waiting for four. Advertisements
+   * sometimes arrive only once in 1-4 s (real log 12-30 18:26: -30 at the door, 10 s until the
+   * fourth reading). The configured near wait still applies.
+   */
+  public static final int STRONG_MARGIN_DB = 10, STRONG_MIN_DB = -55, STRONG_SAMPLES = 2;
+
+  /** Weak for this long: a prepared state read no longer belongs to this approach. */
+  public static final long APPROACH_LOST_MS = 3000;
 
   /** Qualify at the configured threshold, then tolerate a small dip during cloud preflight. */
   public synchronized void beginCheck(Action action, long now) {
@@ -98,9 +111,11 @@ public final class ProximityEngine {
       since = -1;
       samples = 0;
       freshSamples = 0;
+      strongRun = 0;
     }
     lastSample = now;
     raw = rssi;
+    strongRun = rssi >= Math.max(near + STRONG_MARGIN_DB, STRONG_MIN_DB) ? strongRun + 1 : 0;
     received++;
     freshSamples++;
     smoothed = Double.isNaN(smoothed) ? rssi : .3 * rssi + .7 * smoothed;
@@ -111,14 +126,8 @@ public final class ProximityEngine {
       since = now;
       samples = 1;
     } else samples++;
-    if (next != Zone.UNKNOWN && samples >= 4 && now - since >= dwell(now)) {
-      if (stable != next) {
-        if (handled != next) handled = Zone.UNKNOWN;
-        stable = next;
-      }
-      everStable = true;
-      if (next == Zone.NEAR) seenNear = true;
-    }
+    if (next != Zone.UNKNOWN && samples >= 4 && now - since >= dwell(now)) settle(next);
+    else settleStrong(now);
     if (seenNear
         && candidate == Zone.FAR
         && stable == Zone.FAR
@@ -127,6 +136,27 @@ public final class ProximityEngine {
       if (departedAt < 0) departedAt = now;
     } else if (next == Zone.NEAR || smoothed >= near - 4) departedAt = -1; // Clearly back near.
     return pending(now);
+  }
+
+  private void settle(Zone zone) {
+    if (stable != zone) {
+      if (handled != zone) handled = Zone.UNKNOWN;
+      stable = zone;
+    }
+    everStable = true;
+    settledHere = true;
+    if (zone == Zone.NEAR) seenNear = true;
+  }
+
+  private boolean strong(long now) {
+    return candidate == Zone.NEAR
+        && strongRun >= STRONG_SAMPLES
+        && fresh(now)
+        && now - since >= nearDwellMs;
+  }
+
+  private void settleStrong(long now) {
+    if (strong(now)) settle(Zone.NEAR);
   }
 
   private long dwell(long now) {
@@ -207,13 +237,25 @@ public final class ProximityEngine {
         && smoothed >= Math.max(near - 8, far + 1);
   }
 
+  /**
+   * A state read prepared for this approach is still worth keeping. The signal often dips for a
+   * moment on the way to the door (real log 12-30 22:04, 22:13: a finished read was thrown away and
+   * asked again, 2.5 s at the door); only a lost signal or a sustained far one ends the approach.
+   */
+  public synchronized boolean mayStillArrive(long now) {
+    return fresh(now)
+        && handled != Zone.NEAR
+        && cooldown(now) == 0
+        && farFor(now) < APPROACH_LOST_MS;
+  }
+
   public synchronized Action pending(long now) {
+    settleStrong(now); // The near wait may end between two sparse readings.
     if (lossLockReady(now)) return Action.LOCK;
     if (!fresh(now)
         || candidate == Zone.UNKNOWN
         || stable != candidate
-        || samples < 4
-        || now - since < dwell(now)
+        || (!strong(now) && (samples < 4 || now - since < dwell(now)))
         || handled == candidate
         || cooldown(now) > 0) return Action.NONE;
     if (candidate == Zone.NEAR) return Action.UNLOCK;
@@ -236,7 +278,7 @@ public final class ProximityEngine {
         // Stable reception at some point (not just now): a short gap resets `stable`, and a phone
         // walking away often sends only a few far samples before it is lost (missed lock in logs).
         && everStable
-        && received >= 4
+        && (received >= 4 || settledHere)
         && handled != Zone.FAR
         && cooldown(now) == 0;
   }
@@ -369,7 +411,7 @@ public final class ProximityEngine {
       return "신호 끊김 잠금까지 " + ((Math.max(lossLockMs - age(now), cooldown(now)) + 999) / 1000) + "초";
     }
     if (candidate == Zone.UNKNOWN) return "접근·이탈 기준 사이 · 거리 변화 대기";
-    if (samples < 4 || now - since < dwell(now))
+    if (!strong(now) && (samples < 4 || now - since < dwell(now)))
       return "신호 안정화 중 · "
           + samples
           + "회 / "

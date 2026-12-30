@@ -149,11 +149,11 @@ public class ProximityEngineTest {
   @Test
   public void zeroDelayStillRequiresFourDistinctFreshAdvertisements() {
     ProximityEngine e = new ProximityEngine(-65, -80, 0, 0, 10000);
-    e.sample(-50, 0);
-    e.sample(-50, 100);
-    e.sample(-50, 200);
+    e.sample(-60, 0);
+    e.sample(-60, 100);
+    e.sample(-60, 200);
     assertEquals(NONE, e.pending(200));
-    assertEquals(UNLOCK, e.sample(-50, 300));
+    assertEquals(UNLOCK, e.sample(-60, 300));
     assertTrue(e.claim(UNLOCK, 300));
     assertEquals(NONE, e.pending(400));
   }
@@ -504,5 +504,63 @@ public class ProximityEngineTest {
     assertEquals("FAR", after.handled());
     // The latch measured with the old values is gone until new far evidence arrives.
     assertFalse(after.departureConfirmed(15000));
+  }
+
+  @Test
+  public void twoVeryStrongReadingsOpenWithoutWaitingForFour() {
+    // Real log 12-30 18:26: -30 at the door, one advertisement every few seconds.
+    ProximityEngine e = new ProximityEngine(-66, -78, 1000, 5000, 10000);
+    e.sample(-30, 1000);
+    assertEquals(NONE, e.pending(3000)); // One reading is never enough.
+    e.sample(-28, 5500);
+    assertEquals(UNLOCK, e.pending(5500));
+    assertTrue(e.claim(UNLOCK, 5500));
+    assertEquals(LOCK, e.pending(15500)); // Seen near: a lost signal still locks afterwards.
+  }
+
+  @Test
+  public void strongReadingsStillServeTheNearWaitAndEndBetweenReadings() {
+    ProximityEngine e = new ProximityEngine(-66, -78, 1000, 5000, 10000);
+    e.sample(-30, 1000);
+    e.sample(-30, 1100);
+    assertEquals(NONE, e.pending(1900));
+    assertEquals(UNLOCK, e.pending(2000)); // No third reading needed.
+  }
+
+  @Test
+  public void ordinaryNearReadingsStillNeedFour() {
+    ProximityEngine e = new ProximityEngine(-66, -78, 0, 5000, 10000);
+    for (int i = 1; i <= 3; i++) {
+      e.sample(-60, i * 1000);
+      assertEquals(NONE, e.pending(i * 1000));
+    }
+    e.sample(-60, 4000);
+    assertEquals(UNLOCK, e.pending(4000));
+    // A low threshold does not make a mid-range reading "very strong".
+    ProximityEngine low = new ProximityEngine(-78, -83, 0, 5000, 10000);
+    low.sample(-60, 1000);
+    low.sample(-60, 2000);
+    assertEquals(NONE, low.pending(2000));
+    // The strong readings must be consecutive.
+    ProximityEngine mixed = new ProximityEngine(-66, -78, 0, 5000, 10000);
+    mixed.sample(-30, 1000);
+    mixed.sample(-62, 2000);
+    mixed.sample(-30, 3000);
+    assertEquals(NONE, mixed.pending(3000));
+  }
+
+  @Test
+  public void aMomentaryDipKeepsTheApproachButLeavingOrSilenceEndsIt() {
+    ProximityEngine e = new ProximityEngine(-66, -78, 1000, 5000, 10000);
+    feed(e, -72, 0, 3000);
+    assertTrue(e.approaching(3000));
+    e.sample(-90, 3500);
+    assertFalse(e.approaching(3500)); // Below the point where a read would be started...
+    assertTrue(e.mayStillArrive(3500)); // ...but the one under way is kept.
+    ProximityEngine gone = new ProximityEngine(-66, -78, 1000, 5000, 10000);
+    feed(gone, -72, 0, 3000);
+    feed(gone, -95, 4000, 9000);
+    assertFalse(gone.mayStillArrive(9000));
+    assertFalse(e.mayStillArrive(9000)); // No reading for over 5 s.
   }
 }

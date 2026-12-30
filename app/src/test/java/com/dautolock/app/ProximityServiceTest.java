@@ -52,7 +52,7 @@ public class ProximityServiceTest {
           new android.bluetooth.le.ScanResult(
               adapter.getRemoteDevice("AA:BB:CC:DD:EE:FF"),
               null,
-              -50,
+              -60, // Near, but not "right at the car" (two readings).
               android.os.SystemClock.elapsedRealtimeNanos()));
       Shadows.shadowOf(Looper.getMainLooper()).idle();
       if (i < 3) assertFalse(c.busy());
@@ -381,6 +381,52 @@ public class ProximityServiceTest {
     } finally {
       com.dautolock.app.watchble.BleAirtime.reset();
     }
+  }
+
+  /** Approach at -72 (near -66, far -78) until the state read is stored, then one weak reading. */
+  private static Rig preparedApproach() throws Exception {
+    Rig r = new Rig(e -> e.putInt("near", -66).putInt("far", -78));
+    r.c.ble = new CommandFlowTest.FakeBle();
+    for (int i = 0; i < 6; i++) {
+      Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(500));
+      r.sample("AA:BB:CC:DD:EE:FF", -72);
+      AccountPersistenceTest.await(r.c);
+    }
+    assertTrue(CommandFlowTest.log(r.c).contains("reusable=true"));
+    return r;
+  }
+
+  @Test
+  public void aMomentaryDipOnTheWayKeepsThePreparedStateRead() throws Exception {
+    // Real log 12-30 22:04, 22:13: the finished read was dropped on a dip and asked again (2.5 s).
+    Rig r = preparedApproach();
+    Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(300));
+    r.sample("AA:BB:CC:DD:EE:FF", -90);
+    for (int i = 0; i < 8; i++) {
+      Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(300));
+      r.sample("AA:BB:CC:DD:EE:FF", -58);
+      AccountPersistenceTest.await(r.c);
+    }
+    String log = CommandFlowTest.log(r.c);
+    assertTrue(log, log.contains("UNLOCK source=approach_prefetch"));
+    assertFalse(log, log.contains("UNLOCK source=fresh_query"));
+    r.lifecycle.destroy();
+  }
+
+  @Test
+  public void leavingAgainDropsThePreparedStateRead() throws Exception {
+    Rig r = preparedApproach();
+    for (int i = 0; i < 6; i++) {
+      Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(1));
+      r.sample("AA:BB:CC:DD:EE:FF", -95);
+    }
+    for (int i = 0; i < 12; i++) {
+      Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(300));
+      r.sample("AA:BB:CC:DD:EE:FF", -40);
+      AccountPersistenceTest.await(r.c);
+    }
+    assertFalse(CommandFlowTest.log(r.c).contains("UNLOCK source=approach_prefetch"));
+    r.lifecycle.destroy();
   }
 
   @Test

@@ -328,7 +328,7 @@ public final class ProximityService extends Service {
       controller.discardApproachPreflight();
       return;
     }
-    if (!engine.approaching(now)) controller.discardApproachPreflight();
+    if (!engine.mayStillArrive(now)) controller.discardApproachPreflight();
     long cloudWait = controller.cloud.backoffMillis();
     ProximityEngine.Action pending = engine.pending(now);
     if (pending != readyAction) {
@@ -545,7 +545,7 @@ public final class ProximityService extends Service {
           () ->
               scanning
                   && engine == preparingEngine
-                  && preparingEngine.approaching(SystemClock.elapsedRealtime()),
+                  && preparingEngine.mayStillArrive(SystemClock.elapsedRealtime()),
           () -> handler.post(this::evaluate));
     }
   }

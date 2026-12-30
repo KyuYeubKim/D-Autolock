@@ -223,7 +223,7 @@ public class CommandFlowTest {
     return c;
   }
 
-  private static String log(Controller c) throws Exception {
+  static String log(Controller c) throws Exception {
     java.util.concurrent.CompletableFuture<String> text = new java.util.concurrent.CompletableFuture<>();
     c.diagnostics.snapshot(text::complete);
     return text.get(5, java.util.concurrent.TimeUnit.SECONDS);

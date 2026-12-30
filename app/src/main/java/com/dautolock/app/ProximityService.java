@@ -106,6 +106,8 @@ public final class ProximityService extends Service {
           controller.carAudio.onBroadcast(i);
           if (BluetoothAdapter.ACTION_STATE_CHANGED.equals(i.getAction())) {
             int state = i.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1);
+            // Silence while the phone's own Bluetooth is off says nothing about being away.
+            controller.arrival.restart(SystemClock.elapsedRealtime());
             if (state == BluetoothAdapter.STATE_OFF) {
               radioStatus = "휴대폰 Bluetooth OFF";
               controller.note("블루투스 OFF · 이전 수신 기록이 있으면 신호 끊김 잠금 조건을 계속 확인합니다");
@@ -158,6 +160,7 @@ public final class ProximityService extends Service {
         public void run() {
           if (!scanning) return;
           long now = SystemClock.elapsedRealtime();
+          if (controller.carAudio.connected()) controller.arrival.inside(now);
           // One line per silent stretch of the key module: is another app holding it (linked=yes),
           // or is it out of range? (11-10 21:29: silent for a whole drive with the phone in the car.)
           // A held start-authorization key connection ends once the beacon has the phone away.
@@ -584,12 +587,14 @@ public final class ProximityService extends Service {
       // Observe-only: feed the beacon engine for display/logging; it does not drive any decision yet.
       // Routed by address OR advertised name so a static-random / changed beacon MAC still matches.
       beaconEngine.sample(result.getRssi(), sampleAt);
+      if (beaconEngine.notFar(now)) controller.arrival.close(now);
       return;
     }
     // Only the chosen vehicle device feeds the lock/unlock engine: the beacon name filter can deliver
     // other devices, which must never be treated as the car.
     if (addr == null || primaryAddr.isEmpty() || !addr.equalsIgnoreCase(primaryAddr)) return;
     engine.sample(result.getRssi(), sampleAt);
+    if (engine.notFar(now)) controller.arrival.close(now);
     evaluate();
   }
 
@@ -690,6 +695,7 @@ public final class ProximityService extends Service {
       beaconEngine = beaconAddr.isEmpty() ? null : controller.beaconProximityEngine();
       started = SystemClock.elapsedRealtime();
       lastScanAttempt = started;
+      controller.arrival.restart(started);
       scanning = true;
       lockRetryAt = 0;
       controller.carAudio.refresh(this);

@@ -179,6 +179,22 @@ public final class VehicleSnapshot {
     return automaticBlock(lock, now, false);
   }
 
+  /**
+   * An automatic unlock is refused while the car is ON: it may be waiting at a light with the phone
+   * inside. The exception is a phone that just came from away ({@link ArrivalWatch}) to a stopped
+   * car that is locked with every door closed — started remotely or on a schedule (real log 12-30
+   * 05:38: the car stayed locked until its owner opened the app).
+   */
+  public String automaticUnlockBlock(long now, boolean arrivedFromAway) {
+    boolean waiting =
+        Integer.valueOf(3).equals(power)
+            && Boolean.TRUE.equals(locked)
+            && Boolean.TRUE.equals(doorsClosed);
+    if (!arrivedFromAway || !waiting) return automaticBlock(false, now, false);
+    if (!fresh(now)) return "차량 상태가 오래되었거나 측정 시각이 없습니다";
+    return speed == null || speed != 0d ? "정차 상태를 확인하지 못했습니다" : null;
+  }
+
   /** Departure can qualify a door lock, never a power-off request. */
   public String automaticBlock(boolean lock, long now, boolean departureConfirmed) {
     if (!fresh(now)) return "차량 상태가 오래되었거나 측정 시각이 없습니다";

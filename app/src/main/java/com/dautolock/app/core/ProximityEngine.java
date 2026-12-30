@@ -167,6 +167,11 @@ public final class ProximityEngine {
     return fresh(now) && !Double.isNaN(smoothed) && smoothed >= db;
   }
 
+  /** Receiving now, above the far threshold: the phone is not away from the car. */
+  public synchronized boolean notFar(long now) {
+    return fresh(now) && !Double.isNaN(smoothed) && smoothed > far;
+  }
+
   public int near() {
     return near;
   }

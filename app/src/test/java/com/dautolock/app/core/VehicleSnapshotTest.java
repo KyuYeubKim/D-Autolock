@@ -245,4 +245,23 @@ public class VehicleSnapshotTest {
     assertNull(s.doorsClosed);
     assertNotNull(s.automaticBlock(false, now));
   }
+
+  @Test
+  public void anArrivalOpensAPoweredCarOnlyStoppedLockedAndClosed() throws Exception {
+    JSONObject on = parked().put("powerGear", 3);
+    for (String side : new String[] {"leftFront", "rightFront", "leftRear", "rightRear"})
+      on.put(side + "DoorLock", 2);
+    assertNull(new VehicleSnapshot(on, now).automaticUnlockBlock(now, true));
+    assertNotNull(new VehicleSnapshot(on, now).automaticUnlockBlock(now, false));
+    assertNotNull(new VehicleSnapshot(on, now).automaticUnlockBlock(now + 31000, true));
+    assertNotNull(
+        new VehicleSnapshot(new JSONObject(on.toString()).put("speed", 3), now)
+            .automaticUnlockBlock(now, true));
+    assertNotNull(
+        new VehicleSnapshot(new JSONObject(on.toString()).put("leftFrontDoor", 1), now)
+            .automaticUnlockBlock(now, true));
+    assertNotNull(
+        new VehicleSnapshot(new JSONObject(on.toString()).put("leftFrontDoorLock", 1), now)
+            .automaticUnlockBlock(now, true));
+  }
 }

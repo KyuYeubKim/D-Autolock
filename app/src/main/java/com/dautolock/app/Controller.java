@@ -1329,6 +1329,20 @@ final class Controller {
     return confirmedAt >= 0 && elapsed >= 0 && elapsed <= 30000;
   }
 
+  /** Fed by the scan service, the car audio and the Bridge gear. */
+  final com.dautolock.app.core.ArrivalWatch arrival = new com.dautolock.app.core.ArrivalWatch();
+
+  /**
+   * This phone came to the car from away and is not in it. Only claimed when the car's audio would
+   * have told otherwise: without a head unit this phone is known to connect to, a drive with the
+   * car's advertisements silent could look like time away.
+   */
+  private boolean arrivedFromAway() {
+    return carAudio.known()
+        && !carAudio.connected()
+        && arrival.arrived(SystemClock.elapsedRealtime());
+  }
+
   private String controlBlock(
       VehicleSnapshot state,
       CloudClient.Command command,
@@ -1341,7 +1355,9 @@ final class Controller {
         command == CloudClient.Command.STOP
             ? state.manualStopBlock(now, !automatic && parkingConfirmed)
             : automatic && !(lock && Boolean.TRUE.equals(state.locked))
-                ? state.automaticBlock(lock, now, departureConfirmed)
+                ? lock
+                    ? state.automaticBlock(true, now, departureConfirmed)
+                    : state.automaticUnlockBlock(now, arrivedFromAway())
                 : state.manualBlock(false, now);
     if (block != null) return block;
     if (command == CloudClient.Command.STOP
@@ -1494,6 +1510,10 @@ final class Controller {
               return;
             }
             if (block != null) throw new Exception("제어 보류: " + block);
+            if (automatic
+                && command == CloudClient.Command.UNLOCK
+                && Integer.valueOf(3).equals(checked.power))
+              diagnostics.record("AUTO_UNLOCK_POWERED", "arrived=true awayMs=" + arrival.awayMs());
             if ((stop && Integer.valueOf(1).equals(snapshot.power))
                 || (!stop && Boolean.valueOf(lock).equals(snapshot.locked))) {
               // Not gated on valid(): the signal often wobbles during the ~2 s read, and an
@@ -2401,7 +2421,10 @@ final class Controller {
         s.quality == 0
             && s.gear != com.dautolock.link.LinkProtocol.UNKNOWN
             && s.gear != com.dautolock.link.LinkProtocol.P;
-    if (moving) outOfParkAt = now;
+    if (moving) {
+      outOfParkAt = now;
+      arrival.inside(now);
+    }
     if (!moving && s.brake != 0) return;
     vehicleActivityAt = SystemClock.elapsedRealtime();
     if (moving && tripUnlockedAt >= 0 && !tripDriven) {

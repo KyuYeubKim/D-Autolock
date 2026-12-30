@@ -468,6 +468,69 @@ public class ProximityServiceTest {
                     : android.bluetooth.BluetoothProfile.STATE_DISCONNECTED));
   }
 
+  /** Overnight-style absence, then an approach to a car that was meanwhile switched on, locked. */
+  private static Rig awayThenPoweredCar(boolean audioKnown, int awaySeconds) throws Exception {
+    Rig r = new Rig(e -> e.putBoolean("carAudioHold", true));
+    if (audioKnown) {
+      carAudio(r.c, true);
+      carAudio(r.c, false);
+    }
+    r.protocol.power = 3;
+    r.idle(awaySeconds);
+    return r;
+  }
+
+  @Test
+  public void aPhoneArrivingFromAwayOpensALockedCarThatIsAlreadyOn() throws Exception {
+    // Real log 12-30 05:38: seven hours away, the car locked and ON (remote or scheduled start). The
+    // automatic unlock was refused until the user opened the app and unlocked by hand.
+    Rig r = awayThenPoweredCar(true, 200);
+    r.standNear(6);
+    assertEquals(java.util.Collections.singletonList("OPENDOOR"), r.protocol.commands);
+    r.lifecycle.destroy();
+  }
+
+  @Test
+  public void aPoweredCarStaysLockedWithoutProofThatThePhoneCameFromAway() throws Exception {
+    Rig r = awayThenPoweredCar(true, 100); // Not away long enough.
+    r.standNear(6);
+    assertTrue(r.protocol.commands.isEmpty());
+    r.lifecycle.destroy();
+  }
+
+  @Test
+  public void aPoweredCarStaysLockedForAPhoneThatNeverUsedTheCarAudio() throws Exception {
+    Rig r = awayThenPoweredCar(false, 200); // A silent drive could not be told from being away.
+    r.standNear(6);
+    assertTrue(r.protocol.commands.isEmpty());
+    r.lifecycle.destroy();
+  }
+
+  @Test
+  public void aSilentDriveWithTheCarAudioConnectedIsNotTimeAway() throws Exception {
+    // Real log 11-10 21:29: the car's advertisements were silent for a whole drive. At a red light the
+    // car reads locked, stopped and ON; the signal coming back there must not open the doors.
+    Rig r = awayThenPoweredCar(true, 5);
+    carAudio(r.c, true);
+    r.idle(200);
+    carAudio(r.c, false); // Even if the audio drops just then.
+    r.standNear(6);
+    assertTrue(r.protocol.commands.isEmpty());
+    r.lifecycle.destroy();
+  }
+
+  @Test
+  public void phoneBluetoothBeingOffIsNotTimeAway() throws Exception {
+    Rig r = awayThenPoweredCar(true, 200);
+    r.app.sendBroadcast(
+        new Intent(BluetoothAdapter.ACTION_STATE_CHANGED)
+            .putExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.STATE_ON));
+    Shadows.shadowOf(Looper.getMainLooper()).idle();
+    r.standNear(6);
+    assertTrue(r.protocol.commands.isEmpty());
+    r.lifecycle.destroy();
+  }
+
   @Test
   public void switchingOffWithNoReadStillHoldsTheLostSignalLock() throws Exception {
     // Real log 11-10 21:29–21:34: the whole drive had no status read, so the power-off was never seen

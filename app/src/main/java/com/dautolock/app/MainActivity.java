@@ -986,7 +986,7 @@ public final class MainActivity extends Activity {
         MUTED);
     autoStartAuthSwitch = new Switch(this);
     autoStartAuthSwitch.setTag("autoStartAuth");
-    autoStartAuthSwitch.setText("차에 타면 자동으로 시동 인증");
+    autoStartAuthSwitch.setText("다시 탈 때 자동으로 시동 인증");
     autoStartAuthSwitch.setTextColor(TEXT);
     autoStartAuthSwitch.setMinHeight(dp(56));
     autoStartAuthSwitch.setChecked(controller.settings.getBoolean("autoStartAuth", true));
@@ -998,7 +998,7 @@ public final class MainActivity extends Activity {
         });
     text(
         autoRow,
-        "시동이 꺼진 열린 차에 다시 타면(차량 BLE와 트렁크 비콘이 둘 다 아주 가까움) 블루투스 키로 한 번 다시 열고 2분 동안 키 연결을 유지해 바로 시동을 걸 수 있게 합니다. 보조 비콘이 필요합니다. 차에서 내렸다가 다시 탈 때만 보내고, 차가 잠겨 있거나 시동이 켜져 있으면 보내지 않습니다. 앱이나 위젯의 '도어 열기'로도 같은 인증을 할 수 있습니다.",
+        "시동을 끄고 2분 넘게 지난 열린 차에 다시 다가가거나 타면, 블루투스 키로 한 번 다시 열고 최대 2분 동안 키 연결을 유지해 바로 시동을 걸 수 있게 합니다. 그동안은 다른 사람이 타도 시동을 걸 수 있습니다. 보조 비콘이 없어도 차량 BLE만으로 판단합니다. 차가 잠겨 있거나 시동이 켜져 있으면 보내지 않습니다. 앱이나 위젯의 '도어 열기'로도 같은 인증을 할 수 있습니다.",
         12,
         MUTED);
     return card;

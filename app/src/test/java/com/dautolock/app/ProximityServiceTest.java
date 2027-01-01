@@ -600,6 +600,40 @@ public class ProximityServiceTest {
     r.lifecycle.destroy();
   }
 
+  private static void carAt(Rig r, int rssi, int seconds) throws Exception {
+    for (int i = 0; i < seconds; i++) {
+      Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(1));
+      r.sample("AA:BB:CC:DD:EE:FF", rssi);
+      AccountPersistenceTest.await(r.c);
+    }
+  }
+
+  @Test
+  public void withoutABeaconTheCarSignalAloneTellsGettingInFromStandingBeside() throws Exception {
+    // Real log 12-30 17:38–17:42 (no beacon heard): beside the car −61 at best, in it −44.
+    com.dautolock.app.watchble.BleAirtime.reset();
+    Rig r =
+        new Rig(
+            e ->
+                e.putInt("near", -66)
+                    .putInt("far", -78)
+                    .putString("beaconAddress", "DA:20:E8:F2:77:25"));
+    CommandFlowTest.FakeBle fake = new CommandFlowTest.FakeBle();
+    r.c.ble = fake;
+    r.protocol.locked = false; // BYD opened it at switch-off.
+    r.c.powerOffAt = System.currentTimeMillis();
+    carAt(r, -61, 30);
+    r.c.powerOffAt = System.currentTimeMillis() - 270000;
+    carAt(r, -61, 30);
+    assertEquals(0, fake.calls);
+    assertTrue(r.c.boardingArmed());
+    carAt(r, -44, 15);
+    assertEquals(1, fake.calls);
+    assertEquals(Controller.START_AUTH_HOLD_MS, fake.holdMs);
+    assertTrue(r.protocol.commands.isEmpty());
+    r.lifecycle.destroy();
+  }
+
   @Test
   public void aBeaconSettledFarEndsThePowerOffGraceEarly() throws Exception {
     // Same switch-off, but the trunk beacon reads far for 8 s: the user has walked away, so the lock

@@ -167,8 +167,7 @@ public final class ProximityService extends Service {
           if (com.dautolock.app.watchble.BleAirtime.holding(now) && beaconSaysAway(now))
             controller.releaseKeyHold("beacon_far");
           // Getting into the open, switched-off car: authorize the start over the key (step 2).
-          if (beaconEngine != null && controller.settings.getBoolean("beaconCombine", true))
-            controller.boarding(now, inCar(now));
+          controller.boarding(now, inCar(now));
           long keySilent = controller.keySilentMs(now);
           if (keySilent >= Controller.KEY_SILENT_SKIP_MS && controller.firstKeySilentReport())
             controller.diagnostics.record(
@@ -790,10 +789,21 @@ public final class ProximityService extends Service {
     if (resumed) controller.note("앱이 시스템에 의해 종료됐다가 다시 시작됨 · 거리 관찰 재개");
   }
 
-  /** Sitting in the car: the car BLE and the trunk beacon both read well above their open levels. */
+  /**
+   * Sitting in the car: the car BLE and the trunk beacon both read well above their open levels.
+   * While no beacon is heard (none set, or its battery is empty) the car BLE decides alone, at a
+   * level it does not reach beside the car.
+   */
   private boolean inCar(long now) {
-    return engine.strongerThan(engine.near() + Controller.IN_CAR_MARGIN_DB, now)
-        && beaconEngine.strongerThan(beaconEngine.near() + Controller.IN_CAR_MARGIN_DB, now);
+    int margin = engine.near() + Controller.IN_CAR_MARGIN_DB;
+    boolean beacon =
+        beaconEngine != null
+            && controller.settings.getBoolean("beaconCombine", true)
+            && beaconEngine.fresh(now);
+    return beacon
+        ? engine.strongerThan(margin, now)
+            && beaconEngine.strongerThan(beaconEngine.near() + Controller.IN_CAR_MARGIN_DB, now)
+        : engine.strongerThan(Math.max(margin, Controller.IN_CAR_ALONE_DB), now);
   }
 
   /** The captured decision engine is still one of the live engines (not from a past scan session). */

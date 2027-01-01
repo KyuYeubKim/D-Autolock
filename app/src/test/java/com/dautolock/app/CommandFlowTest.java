@@ -807,11 +807,95 @@ public class CommandFlowTest {
     assertEquals(1, fake.calls);
     // The car locked itself meanwhile: a locked car is never opened this way.
     p.locked = true;
-    boardAgain(c, t + Controller.KEY_AUTH_FRESH_MS + 1000);
+    boardAgain(c, t + Controller.KEY_AUTH_FRESH_MS + Controller.START_CHECK_MIN_MS);
     complete(c);
     assertEquals(1, fake.calls);
     assertTrue(log(c).contains("reason=car_state"));
     assertFalse(c.boardingArmed());
+  }
+
+  /** Open, switched-off car; the automatic approach unlock finds nothing to open. */
+  private Controller backAtTheOpenCar(Protocol p, FakeBle fake, long offAgoMs) throws Exception {
+    com.dautolock.app.watchble.BleAirtime.reset();
+    Controller c = create(p);
+    c.ble = fake;
+    c.monitoring = c.autoEnabled = true;
+    c.powerOffAt = System.currentTimeMillis() - offAgoMs;
+    c.command(CloudClient.Command.UNLOCK, true, () -> true);
+    complete(c);
+    return c;
+  }
+
+  @Test
+  public void comingBackToTheOpenSwitchedOffCarAuthorizesTheStartAtOnce() throws Exception {
+    // Real log 12-30 17:42: off for 4.5 minutes, back at the car, "already open · skipped" — and
+    // the car would not start until the official app's key reached it.
+    Protocol p = new Protocol();
+    FakeBle fake = new FakeBle();
+    Controller c = backAtTheOpenCar(p, fake, 270000);
+    assertEquals(1, fake.calls);
+    assertEquals(com.dautolock.app.watchble.WatchBleCodec.UNLOCK, fake.lastCode);
+    assertEquals(Controller.START_AUTH_HOLD_MS, fake.holdMs);
+    assertTrue(p.commands.isEmpty());
+    c.command(CloudClient.Command.UNLOCK, true, () -> true); // The key is still fresh.
+    complete(c);
+    assertEquals(1, fake.calls);
+    assertTrue(log(c).contains("CONTROL_SKIP_STATE"));
+  }
+
+  @Test
+  public void gettingOutRunningOrTurnedOffGetsNoApproachAuthorization() throws Exception {
+    FakeBle out = new FakeBle();
+    backAtTheOpenCar(new Protocol(), out, 3000); // Real log 12-29 22:24:35: 3 s after switch-off.
+    assertEquals(0, out.calls);
+    Protocol on = new Protocol();
+    on.power = 3;
+    FakeBle running = new FakeBle();
+    backAtTheOpenCar(on, running, 270000);
+    assertEquals(0, running.calls);
+    FakeBle off = new FakeBle();
+    Controller c = create(new Protocol());
+    c.ble = off;
+    c.monitoring = c.autoEnabled = true;
+    c.settings.edit().putBoolean("autoStartAuth", false).commit();
+    c.command(CloudClient.Command.UNLOCK, true, () -> true);
+    complete(c);
+    assertEquals(0, off.calls);
+  }
+
+  @Test
+  public void anUnansweredAutomaticAuthorizationIsNotRepeated() throws Exception {
+    FakeBle fake = new FakeBle();
+    fake.succeed = false;
+    fake.controlSent = true;
+    Controller c = backAtTheOpenCar(new Protocol(), fake, 270000);
+    assertEquals(1, fake.calls);
+    boardAgain(c, android.os.SystemClock.elapsedRealtime());
+    complete(c);
+    c.command(CloudClient.Command.UNLOCK, true, () -> true);
+    complete(c);
+    assertEquals(1, fake.calls);
+    c.command(CloudClient.Command.UNLOCK, false, () -> true); // The user's own press still goes.
+    complete(c);
+    assertEquals(2, fake.calls);
+  }
+
+  @Test
+  public void sittingInTheCarRightAfterSwitchingOffWaitsBeforeAuthorizing() throws Exception {
+    com.dautolock.app.watchble.BleAirtime.reset();
+    Controller c = create(new Protocol());
+    FakeBle fake = new FakeBle();
+    c.ble = fake;
+    c.monitoring = c.autoEnabled = true;
+    c.powerOffAt = System.currentTimeMillis();
+    long now = boardAgain(c, android.os.SystemClock.elapsedRealtime());
+    complete(c);
+    assertEquals(0, fake.calls);
+    assertTrue(c.boardingArmed());
+    c.powerOffAt = System.currentTimeMillis() - Controller.START_AUTH_AFTER_OFF_MS;
+    c.boarding(now + 1000, true);
+    complete(c);
+    assertEquals(1, fake.calls);
   }
 
   @Test

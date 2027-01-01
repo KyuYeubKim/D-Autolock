@@ -885,7 +885,8 @@ final class Controller {
   // Bridge drop for ~15 s right after a power-off. Long enough to cover that transient (observed
   // ~60 s after the key-off) without holding a real departure's lock for long.
   static final long IGNITION_OFF_GRACE_MS = 90 * 1000;
-  private volatile long powerOnSeenAt, powerOffAt;
+  private volatile long powerOnSeenAt;
+  volatile long powerOffAt;
   // A 시동 끄기 sent as CLOSEAIR (no live Bridge P): when it was acknowledged, for which car.
   private volatile long remoteShutdownAt = -1, remoteShutdownSince;
   private volatile String remoteShutdownVin = "";
@@ -1545,6 +1546,13 @@ final class Controller {
                   && !preserveTrip
                   && !Integer.valueOf(3).equals(snapshot.power)
                   && startAuthorization(false)) return;
+              // Back at the open, switched-off car: nothing to open, but it will not start until a
+              // key authorizes it (real log 12-30 17:42: skipped here, official app 35 s later).
+              if (command == CloudClient.Command.UNLOCK
+                  && automatic
+                  && validSession(ticket, target)
+                  && approachAuthorizationDue(SystemClock.elapsedRealtime())
+                  && startAuthorization(true)) return;
               lastControl = "BYD 조회상 이미 " + command.label + " 상태 · 명령 생략";
               if (stop) stopStatus = "차량 종료 · BYD 조회상 이미 전원 OFF";
               diagnostics.record(
@@ -1827,7 +1835,8 @@ final class Controller {
    * away (the link drops, or the beacon settled far), or another key command needs it. The car
    * started 3 s after the first one (real log 11-11 11:10). Returns false only
    * when the key cannot be used (then the plain "already open" path runs). {@code auto}: from
-   * {@link #boarding} (no pop-up notification; the activity log says it).
+   * {@link #boarding} or an approach to the open car ({@link #approachAuthorizationDue}) — no
+   * pop-up notification; the activity log says it.
    */
   private boolean startAuthorization(boolean auto) {
     if (!ble.ready()) return false;
@@ -1843,7 +1852,7 @@ final class Controller {
               + keyLinked());
       return false;
     }
-    String head = auto ? "차에 탄 것을 감지 · " : "이미 열림 · ";
+    String head = auto ? "열린 차에 다시 옴 · " : "이미 열림 · ";
     diagnostics.record("START_AUTH", (auto ? "auto=true " : "") + "holdMs=" + START_AUTH_HOLD_MS);
     lastControl = head + "블루투스 키로 시동 인증 중…";
     changed();
@@ -1866,6 +1875,7 @@ final class Controller {
       return true;
     }
     String reason = r == null ? "unavailable" : r.message;
+    if (auto && r != null && r.controlSent) autoAuthUnanswered = true;
     diagnostics.record(
         "START_AUTH_FAIL",
         (auto ? "auto=true " : "")
@@ -1883,7 +1893,8 @@ final class Controller {
 
   /**
    * Automatic start authorization (step 2): the same key unlock + hold when the phone settles in
-   * the car. The car BLE and the trunk beacon both read {@link #IN_CAR_MARGIN_DB} above their open
+   * the car. The car BLE and the trunk beacon (while it is heard; else the car BLE alone, at least
+   * {@link #IN_CAR_ALONE_DB}) both read {@link #IN_CAR_MARGIN_DB} above their open
    * thresholds for {@link #IN_CAR_SETTLE_MS} (real log 11-11: in the car the car BLE read −52…−61 and
    * the beacon −42…−58; standing by the car for 35 min the beacon stayed −56…−71). Once per
    * boarding: armed only after the phone has been out of the car for {@link #OUT_OF_CAR_MS} and
@@ -1895,10 +1906,29 @@ final class Controller {
    */
   static final int IN_CAR_MARGIN_DB = 8;
 
+  /**
+   * Without the beacon: the car BLE average that counts as sitting in the car. Real log 12-30 17:38:
+   * four minutes beside the car averaged −61…−82, getting in −44; driving, the median is −50.
+   */
+  static final int IN_CAR_ALONE_DB = -57;
+
+  /**
+   * No automatic authorization this soon after switching off: that is someone getting out, and the
+   * held key would silence the car BLE just when walking away must lock the car.
+   */
+  static final long START_AUTH_AFTER_OFF_MS = 120000;
+
+  /** At most one state read per minute for the in-car check (a phone resting near a parked car). */
+  static final long START_CHECK_MIN_MS = 60000;
+
   static final long IN_CAR_SETTLE_MS = 5000, OUT_OF_CAR_MS = 15000, KEY_AUTH_FRESH_MS = 60000;
   /** When this phone's key last authorized a command (elapsed clock; -1: not in this run). */
   volatile long lastKeyAuthAt = -1;
 
+  /** An automatic authorization went out unanswered: never repeated until the car has been on. */
+  private volatile boolean autoAuthUnanswered;
+
+  private long lastStartCheckAt = -1;
   private volatile boolean boardingArmed;
   private long inCarSince = -1, outOfCarSince = -1;
 
@@ -1906,7 +1936,7 @@ final class Controller {
   void boarding(long now, boolean inCar) {
     if (carSeemsOn()) {
       if (boardingArmed) diagnostics.record("BOARDING", "armed=false reason=car_on");
-      boardingArmed = false;
+      boardingArmed = autoAuthUnanswered = false;
       inCarSince = outOfCarSince = -1;
       return;
     }
@@ -1937,11 +1967,38 @@ final class Controller {
     return s != null && Integer.valueOf(3).equals(s.power) && s.fresh(System.currentTimeMillis());
   }
 
+  /** Switched off a moment ago (false when the switch-off was not seen in this run). */
+  private boolean justSwitchedOff() {
+    long off = powerOffAt;
+    return off > 0 && System.currentTimeMillis() - off < START_AUTH_AFTER_OFF_MS;
+  }
+
+  /**
+   * An automatic unlock found the car already open ({@code snapshot}: just read, standing). True
+   * when the phone is back at a car that has been off for a while and this phone's key has not
+   * authorized it lately, so the key should go out now, before the driver sits down.
+   */
+  private boolean approachAuthorizationDue(long now) {
+    VehicleSnapshot s = snapshot;
+    return settings.getBoolean("autoStartAuth", true)
+        && monitoring
+        && autoEnabled
+        && !autoAuthUnanswered
+        && s != null
+        && s.fresh(System.currentTimeMillis())
+        && Boolean.FALSE.equals(s.locked)
+        && Integer.valueOf(1).equals(s.power)
+        && (s.speed == null || s.speed <= 0)
+        && !carSeemsOn()
+        && !justSwitchedOff()
+        && (lastKeyAuthAt < 0 || now - lastKeyAuthAt >= KEY_AUTH_FRESH_MS);
+  }
+
   /** True when this boarding is dealt with (a check started, or nothing to do); false: try again. */
   private boolean autoStartAuthorization(long now) {
     if (!settings.getBoolean("autoStartAuth", true) || !ble.ready()) return true;
-    if (!monitoring || !autoEnabled) return true;
-    if (initializing || busy()) return false;
+    if (!monitoring || !autoEnabled || autoAuthUnanswered) return true;
+    if (initializing || busy() || justSwitchedOff()) return false;
     if (lastKeyAuthAt >= 0 && now - lastKeyAuthAt < KEY_AUTH_FRESH_MS) return false;
     long silent = keySilentMs(now);
     if (silent >= KEY_SILENT_SKIP_MS) {
@@ -1959,6 +2016,8 @@ final class Controller {
           "auto=true reason=car_state locked=" + known.locked + " power=" + known.power);
       return true;
     }
+    if (lastStartCheckAt >= 0 && now - lastStartCheckAt < START_CHECK_MIN_MS) return false;
+    lastStartCheckAt = now;
     int ticket = generation.get();
     String target = vin;
     diagnostics.record("START_AUTH_CHECK", "auto=true trigger=in_car");
